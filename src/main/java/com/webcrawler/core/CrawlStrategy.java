@@ -149,8 +149,10 @@ public abstract class CrawlStrategy {
         this.pageLoader = Objects.requireNonNull(pageLoader, "pageLoader must not be null");
         this.linkExtractor = linkExtractor != null ? linkExtractor : new LinkExtractor();
         this.termSearcher = termSearcher != null ? termSearcher : new TermSearcher();
-        this.robotsTxtChecker = robotsTxtChecker != null ? robotsTxtChecker : new RobotsTxtChecker(pageLoader);
         this.rateLimiter = rateLimiter != null ? rateLimiter : new DomainRateLimiter();
+        this.robotsTxtChecker = robotsTxtChecker != null
+                ? robotsTxtChecker
+                : new RobotsTxtChecker(pageLoader, this.rateLimiter);
         this.pageRepository = pageRepository;
         this.resultsRoot = resultsRoot != null ? resultsRoot.toAbsolutePath().normalize() : null;
         this.eventListener = eventListener != null ? eventListener : CrawlEventListener.NO_OP;
@@ -528,7 +530,8 @@ public abstract class CrawlStrategy {
         }
 
         long crawlDelayMs = robotsTxtChecker != null ? robotsTxtChecker.getCrawlDelayMs(url) : 0L;
-        if (rateLimiter != null) {
+        //Cache hits skip the wait, only network requests are rate limited
+        if (rateLimiter != null && !pageLoader.isCached(url)) {
             rateLimiter.acquire(url, crawlDelayMs);
         }
 

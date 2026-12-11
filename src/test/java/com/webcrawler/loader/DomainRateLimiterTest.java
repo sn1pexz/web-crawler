@@ -42,17 +42,9 @@ class DomainRateLimiterTest {
     }
 
     @Test
-    void scalesIntervalByActiveWorkersCountSoTotalRateDoesNotGrow() throws Exception {
+    void withoutCrawlDelayBaseIntervalAppliesToEachNodeSeparately() throws Exception {
         long baseIntervalMs = 60L;
         int workers = 3;
-
-        List<DomainRateLimiter> workerLimiters = new ArrayList<>();
-        for (int i = 0; i < workers; i++) {
-            DomainRateLimiter limiter = new DomainRateLimiter(baseIntervalMs);
-            limiter.setActiveWorkersCount(workers);
-            assertEquals(workers, limiter.getActiveWorkersCount());
-            workerLimiters.add(limiter);
-        }
 
         DomainRateLimiter clampCheck = new DomainRateLimiter(baseIntervalMs);
         clampCheck.setActiveWorkersCount(0);
@@ -60,35 +52,73 @@ class DomainRateLimiterTest {
 
         DomainRateLimiter single = new DomainRateLimiter(baseIntervalMs);
         single.setActiveWorkersCount(workers);
+        assertEquals(baseIntervalMs, single.computeEffectiveIntervalMs(0L));
         long t0 = System.nanoTime();
         single.acquire("https://example.com/1", 0L);
         single.acquire("https://example.com/2", 0L);
         single.acquire("https://example.com/3", 0L);
         long sequentialElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
-        assertTrue(sequentialElapsedMs >= 360L,
-                "3 requests with activeWorkersCount=3 (180ms each) must take >= 360 ms, took " + sequentialElapsedMs + " ms");
+        assertTrue(sequentialElapsedMs >= 120L,
+                "3 requests with 60 ms base interval must take >= 120 ms, took " + sequentialElapsedMs + " ms");
+        assertTrue(sequentialElapsedMs < 300L,
+                "Base interval must not be scaled by active nodes, took " + sequentialElapsedMs + " ms");
 
+        List<Long> durations = runNodesInParallel(baseIntervalMs, workers, 0L);
+        for (long durationMs : durations) {
+            assertTrue(durationMs >= 120L, "Node must keep its own base interval, took " + durationMs + " ms");
+            assertTrue(durationMs < 300L, "Node must not wait for other nodes, took " + durationMs + " ms");
+        }
+    }
+
+    @Test
+    void withCrawlDelayIntervalIsScaledByActiveNodesSoTotalRateDoesNotGrow() throws Exception {
+        long baseIntervalMs = 20L;
+        long crawlDelayMs = 60L;
+        int workers = 3;
+
+        DomainRateLimiter single = new DomainRateLimiter(baseIntervalMs);
+        single.setActiveWorkersCount(workers);
+        assertEquals(180L, single.computeEffectiveIntervalMs(crawlDelayMs));
+        assertEquals(baseIntervalMs, single.computeEffectiveIntervalMs(5L));
+        long t0 = System.nanoTime();
+        single.acquire("https://example.com/1", crawlDelayMs);
+        single.acquire("https://example.com/2", crawlDelayMs);
+        single.acquire("https://example.com/3", crawlDelayMs);
+        long sequentialElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+        assertTrue(sequentialElapsedMs >= 360L,
+                "3 requests with crawl-delay 60 ms and 3 nodes must take >= 360 ms, took " + sequentialElapsedMs + " ms");
+
+        List<Long> durations = runNodesInParallel(baseIntervalMs, workers, crawlDelayMs);
+        for (long durationMs : durations) {
+            assertTrue(durationMs >= 360L,
+                    "Node with scaled crawl-delay must take >= 360 ms for 3 requests, took " + durationMs + " ms");
+        }
+    }
+
+    private static List<Long> runNodesInParallel(long baseIntervalMs, int workers, long crawlDelayMs)
+            throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(workers);
         try {
             CountDownLatch startGate = new CountDownLatch(1);
             List<Future<Long>> futures = new ArrayList<>();
             for (int w = 0; w < workers; w++) {
-                DomainRateLimiter workerLimiter = workerLimiters.get(w);
+                DomainRateLimiter nodeLimiter = new DomainRateLimiter(baseIntervalMs);
+                nodeLimiter.setActiveWorkersCount(workers);
                 futures.add(pool.submit(() -> {
                     startGate.await();
-                    long workerStart = System.nanoTime();
+                    long nodeStart = System.nanoTime();
                     for (int r = 0; r < 3; r++) {
-                        workerLimiter.acquire("https://shared-target.example/p" + r, 0L);
+                        nodeLimiter.acquire("https://shared-target.example/p" + r, crawlDelayMs);
                     }
-                    return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - workerStart);
+                    return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - nodeStart);
                 }));
             }
             startGate.countDown();
+            List<Long> durations = new ArrayList<>();
             for (Future<Long> future : futures) {
-                long workerDurationMs = future.get(5, TimeUnit.SECONDS);
-                assertTrue(workerDurationMs >= 360L,
-                        "Worker with 3x scaled interval must take >= 360 ms for 3 requests, took " + workerDurationMs + " ms");
+                durations.add(future.get(5, TimeUnit.SECONDS));
             }
+            return durations;
         } finally {
             pool.shutdownNow();
         }

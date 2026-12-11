@@ -211,10 +211,10 @@ public class CrawlService implements AutoCloseable {
         this.statisticsService = new StatisticsService(databaseManager);
 
         this.cachingPageLoader = new CachingPageLoader(upstreamLoader, this.cacheRepository);
+        this.rateLimiter = rateLimiter != null ? rateLimiter : new DomainRateLimiter();
         this.robotsTxtChecker = robotsTxtChecker != null
                 ? robotsTxtChecker
-                : new RobotsTxtChecker(this.cachingPageLoader);
-        this.rateLimiter = rateLimiter != null ? rateLimiter : new DomainRateLimiter();
+                : new RobotsTxtChecker(this.cachingPageLoader, this.rateLimiter);
         this.linkExtractor = linkExtractor != null ? linkExtractor : new LinkExtractor();
         this.termSearcher = termSearcher != null ? termSearcher : new TermSearcher();
 

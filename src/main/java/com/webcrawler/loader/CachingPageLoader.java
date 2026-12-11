@@ -106,6 +106,28 @@ public class CachingPageLoader implements PageLoader {
         return result;
     }
 
+    @Override
+    public boolean isCached(String url) {
+        String key = url != null ? UrlNormalizer.tryNormalize(url).orElse(url) : null;
+        int currentTtl = this.ttlHours;
+        return currentTtl > 0 && key != null && !key.isBlank()
+                && cacheRepository.findValidEntry(key, CacheRepository.TYPE_PAGE, currentTtl).isPresent();
+    }
+
+    @Override
+    public boolean isRobotsTxtCached(String hostRootUrl) {
+        int currentTtl = this.ttlHours;
+        if (currentTtl <= 0) {
+            return false;
+        }
+        try {
+            String origin = UrlNormalizer.extractOrigin(hostRootUrl);
+            return cacheRepository.findValidEntry(origin, CacheRepository.TYPE_ROBOTS, currentTtl).isPresent();
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
+    }
+
     public void clearCache() {
         cacheRepository.clearAll();
     }

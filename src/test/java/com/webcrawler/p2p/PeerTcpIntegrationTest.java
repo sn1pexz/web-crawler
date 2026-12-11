@@ -146,8 +146,8 @@ class PeerTcpIntegrationTest {
         PeerServer server = track(new PeerServer(coordinator, 50L, 1000L, 1500L));
         server.openPort(findFreePort());
 
-        DomainRateLimiter limiter1 = new DomainRateLimiter(0L);
-        DomainRateLimiter limiter2 = new DomainRateLimiter(0L);
+        DomainRateLimiter limiter1 = new DomainRateLimiter(40L);
+        DomainRateLimiter limiter2 = new DomainRateLimiter(40L);
         List<String> client1Messages = new CopyOnWriteArrayList<>();
 
         TestBatchStrategy.Handler sharedHandler = (batch, settings, stopCheck) -> {
@@ -205,6 +205,21 @@ class PeerTcpIntegrationTest {
         assertEquals(4, session.getMatchedCount());
         assertEquals(3, limiter1.getActiveWorkersCount());
         assertEquals(3, limiter2.getActiveWorkersCount());
+
+        //Without crawl-delay the node keeps its own base interval
+        long t0 = System.nanoTime();
+        limiter1.acquire("https://example.com/a", 0L);
+        limiter1.acquire("https://example.com/b", 0L);
+        long noDelayMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+        assertTrue(noDelayMs >= 40L && noDelayMs < 120L, "Base interval must not be scaled, took " + noDelayMs + " ms");
+
+        //Crawl-delay is shared by all 3 nodes
+        t0 = System.nanoTime();
+        limiter2.acquire("https://example.com/a", 50L);
+        limiter2.acquire("https://example.com/b", 50L);
+        long withDelayMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+        assertTrue(withDelayMs >= 150L, "Crawl-delay must be scaled by 3 nodes, took " + withDelayMs + " ms");
+
         assertEquals(0, lostPeersCount.get());
         assertTrue(client1Messages.stream().anyMatch(m -> m.contains("завершено") && m.contains("диску")));
     }

@@ -22,11 +22,17 @@ public class RobotsTxtChecker {
     private static final RobotsRules ALLOW_ALL_RULES = new RobotsRules(List.of(), 0L);
 
     private final PageLoader pageLoader;
+    private final DomainRateLimiter rateLimiter;
     private final ConcurrentMap<String, RobotsRules> rulesCache = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, Object> originLocks = new ConcurrentHashMap<>();
 
     public RobotsTxtChecker(PageLoader pageLoader) {
+        this(pageLoader, null);
+    }
+
+    public RobotsTxtChecker(PageLoader pageLoader, DomainRateLimiter rateLimiter) {
         this.pageLoader = Objects.requireNonNull(pageLoader, "pageLoader must not be null");
+        this.rateLimiter = rateLimiter;
     }
 
     public boolean isAllowed(String url) {
@@ -72,6 +78,9 @@ public class RobotsTxtChecker {
 
     private RobotsRules fetchAndParse(String origin) {
         try {
+            if (rateLimiter != null && !pageLoader.isRobotsTxtCached(origin)) {
+                rateLimiter.acquire(origin, 0L);
+            }
             LoadResult result = pageLoader.loadRobotsTxt(origin);
             if (result == null || result.html() == null || result.html().isBlank()
                     || result.httpStatus() == 404 || result.httpStatus() == 410) {

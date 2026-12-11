@@ -75,13 +75,16 @@ public class DomainRateLimiter {
         }
     }
 
-    //Scale delay by active workers so total domain rate stays bounded
+    //Crawl-delay is shared by all active nodes, base interval applies per node
     long computeEffectiveIntervalMs(long crawlDelayMs) {
         long clampedDelay = Math.max(0L, crawlDelayMs);
-        long perSiteInterval = Math.max(baseIntervalMs, clampedDelay);
+        if (clampedDelay == 0L) {
+            return baseIntervalMs;
+        }
         int workers = Math.max(1, activeWorkersCount.get());
         try {
-            return Math.min(Math.multiplyExact(perSiteInterval, workers), MAX_INTERVAL_MS);
+            long sharedDelay = Math.multiplyExact(clampedDelay, workers);
+            return Math.min(Math.max(baseIntervalMs, sharedDelay), MAX_INTERVAL_MS);
         } catch (ArithmeticException overflow) {
             return MAX_INTERVAL_MS;
         }

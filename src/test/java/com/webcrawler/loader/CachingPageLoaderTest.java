@@ -320,6 +320,100 @@ class CachingPageLoaderTest {
         assertEquals(3, stubCalls.get());
     }
 
+    @Test
+    void cacheHitsDoNotWaitForRateLimiter() {
+        String html = """
+                <html>
+                  <head><title>Перша сторінка</title></head>
+                  <body>
+                    <nav><a href="/second">Друга сторінка</a></nav>
+                    <article>
+                      <p>Це достатньо довгий текст українською мовою про архітектуру програмного забезпечення, кешування та алгоритми обходу сайтів.</p>
+                    </article>
+                  </body>
+                </html>
+                """;
+        String secondHtml = """
+                <html>
+                  <head><title>Друга сторінка</title></head>
+                  <body>
+                    <article>
+                      <p>Додатковий матеріал про мережеві запити, HTTP-проксі, фільтрацію несемантичних блоків та збереження результатів у дерево каталогів.</p>
+                    </article>
+                  </body>
+                </html>
+                """;
+        startServerWithRoutes(Map.of(
+                "/robots.txt", ResponseSpec.text(200, "User-agent: *\nAllow: /\n"),
+                "/index", ResponseSpec.html(200, html),
+                "/second", ResponseSpec.html(200, secondHtml)
+        ));
+        CachingPageLoader cachingLoader = new CachingPageLoader(fastHttpLoader(), cacheRepository);
+        CrawlSettings settings = new CrawlSettings(
+                baseUrl + "/index",
+                "архітектуру",
+                com.webcrawler.model.StrategyType.BFS,
+                1,
+                10,
+                false,
+                false,
+                FilterType.defaultEnabled()
+        );
+        SessionRepository sessionRepo = new SessionRepository(db);
+        PageRepository pageRepo = new PageRepository(db);
+
+        CountingRateLimiter firstLimiter = new CountingRateLimiter(0L);
+        CrawlSession firstSession = sessionRepo.create(new CrawlSession(settings));
+        new BreadthFirstCrawl(
+                cachingLoader,
+                new LinkExtractor(),
+                new TermSearcher(),
+                new RobotsTxtChecker(cachingLoader, firstLimiter),
+                firstLimiter,
+                pageRepo,
+                appPaths.getResultsDir().resolve("run1"),
+                null
+        ).crawl(firstSession);
+        assertEquals(2, firstSession.getVisitedCount());
+        assertEquals(3, firstLimiter.acquireCount.get());
+
+        CountingRateLimiter secondLimiter = new CountingRateLimiter(2000L);
+        CrawlSession secondSession = sessionRepo.create(new CrawlSession(settings));
+        long t0 = System.nanoTime();
+        new BreadthFirstCrawl(
+                cachingLoader,
+                new LinkExtractor(),
+                new TermSearcher(),
+                new RobotsTxtChecker(cachingLoader, secondLimiter),
+                secondLimiter,
+                pageRepo,
+                appPaths.getResultsDir().resolve("run2"),
+                null
+        ).crawl(secondSession);
+        long elapsedMs = Duration.ofNanos(System.nanoTime() - t0).toMillis();
+
+        assertEquals(2, secondSession.getVisitedCount());
+        assertEquals(0, secondLimiter.acquireCount.get());
+        assertTrue(elapsedMs < 2000L, "Cached crawl must not wait for the rate limiter, took " + elapsedMs + " ms");
+        assertEquals(1, hitCounts.get("/index").get());
+        assertEquals(1, hitCounts.get("/second").get());
+        assertEquals(1, hitCounts.get("/robots.txt").get());
+    }
+
+    private static final class CountingRateLimiter extends DomainRateLimiter {
+        private final AtomicInteger acquireCount = new AtomicInteger();
+
+        CountingRateLimiter(long baseIntervalMs) {
+            super(baseIntervalMs);
+        }
+
+        @Override
+        public void acquire(String url, long crawlDelayMs) {
+            acquireCount.incrementAndGet();
+            super.acquire(url, crawlDelayMs);
+        }
+    }
+
     private record ResponseSpec(int status, String contentType, String body) {
         static ResponseSpec html(int status, String body) {
             return new ResponseSpec(status, "text/html; charset=UTF-8", body);

@@ -9,4 +9,12 @@ public interface PageLoader {
     }
 
     LoadResult loadRobotsTxt(String hostRootUrl) throws PageLoadException;
+
+    default boolean isCached(String url) {
+        return false;
+    }
+
+    default boolean isRobotsTxtCached(String hostRootUrl) {
+        return false;
+    }
 }
